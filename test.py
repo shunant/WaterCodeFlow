@@ -8,13 +8,13 @@ class Parse():
         self.content = None
 
     def parse_code(self):
-        with open(path, "r") as f:
+        with open(self.path, "r") as f:
             content = f.read()
         content = ast.parse(content)
-        self.content = isinstance(node, _ast.Name)
+        self.content = content
         return content
 
-    def extract_name(self, node = self.content, owner = "module"):
+    def extract_name(self, node, owner = "module"):
 
         names = set()
         
@@ -70,13 +70,13 @@ class Parse2():
         self.is_name = lambda node: isinstance(node, _ast.Name)
 
     def parse_code(self):
-        with open(path, "r") as f:
+        with open(self.path, "r") as f:
             content = f.read()
         content = ast.parse(content)
         self.content = content
         return content
 
-    def extract_name(self, node = self.content, owner = "module"):
+    def extract_name(self, owner = "module"):
 
         names = set()
         
@@ -164,3 +164,32 @@ def extract_name(node, owner = "module"):
         names |= extract_name(child, owner)
 
     return names 
+
+def run_bench():
+    start_class = time.perf_counter()
+    parser = Parse("/workspaces/WaterCodeFlow/sample.py")     
+    content = parser.parse_code()
+    done = parser.extract_name(content)
+    time_class = time.perf_counter() - start_class
+
+    start_class2 = time.perf_counter()
+    parser2 = Parse2("/workspaces/WaterCodeFlow/sample.py")
+    content = parser2.parse_code()
+    done = parser.extract_name(content)
+    time_class2 = time.perf_counter() - start_class2
+
+    start_trad = time.perf_counter()
+    content = parse_code("/workspaces/WaterCodeFlow/sample.py")
+    done = extract_name(content)
+    time_trad = time.perf_counter() - start_trad
+
+    return {'time_no_lambda': time_class,'time_lambda': time_class2,'time_traditional': time_trad}
+
+results = [run_bench() for _ in range(10000)]
+
+averages = {
+    key: sum(r[key] for r in results) / len(results)
+    for key in ('time_no_lambda', 'time_lambda', 'time_traditional')
+}
+
+print(dict(sorted(averages.items(), key=lambda item: item[1])))
