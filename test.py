@@ -1,195 +1,63 @@
-import ast 
-import _ast 
-import time
+import ctypes, ctypes.util, mmap 
+import sys 
+import gc 
+import os 
 
-class Parse():
-    def __init__(self, path):
-        self.path = path
-        self.content = None
+PROT_READ = 0x1 # this is the code for protection read(had to google it)
+PROT_WRITE = 0x2 # This is the code for write only
+PAGE_SIZE = mmap.PAGESIZE #size of a page, generally 4096 bytes 
+_libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno = True) # loads the c lib as mprotect is part of c not python 
 
-    def parse_code(self):
-        with open(self.path, "r") as f:
-            content = f.read()
-        content = ast.parse(content)
-        self.content = content
-        return content
 
-    def extract_name(self, node, owner = "module"):
 
-        names = set()
+def get_size(obj):
+
+    _getsizeof = sys.getsizeof
+    _getrefrents = gc.get_referents 
+
+    seen = set()
+    stack = [obj]
+    total_size = 0 
+    while stack:
+        curr = stack.pop()
+        obj_id = id(curr)
+        if obj_id in seen:
+            continue 
         
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            owner = owner + "." + node.name
-        
-        elif isinstance(node, ast.Lambda):
-            owner = owner + ".<lambda>"
-        
-        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            owner = owner + ".<comprehension>"
-        
-        if hasattr(node, "targets"):
-            for sub_node in node.targets:
-                names |= self.extract_name(sub_node, owner)
+        seen.add(obj_id)
+        total_size+=_getsizeof(curr)
+        stack.extend(_getrefrents(curr))
+    return total_size
 
-        elif hasattr(node, "target"):
-            node = node.target
-            
-        if isinstance(node, _ast.Name):
-            names.add(node.id)
-        
-        elif isinstance(node, ast.arg):
-            names.add(ast.arg)
+def _page_range(obj):
 
-        elif isinstance(node, (_ast.Tuple, _ast.List)) :
-            for elt in node.elts:
-                names |= self.extract_name(elt, owner)
-        
-        elif isinstance(node, ast.Starred):
-            names |= extract_target_names(node.value, owner)
-        
-        for child in ast.iter_child_nodes(node):
-            names |= self.extract_name(child, owner)
+    addr = ctypes.addressof(ctypes.c_char.from_buffer(obj)) # get the address of obj
+    size = get_size(obj)
+    page_base = addr - (addr % PAGE_SIZE) # get the base addr of page 
+    prot_len = addr - page_base + size
+    protect_len = (prot_len+PAGE_SIZE -1 ) // PAGE_SIZE*PAGE_SIZE
+    return page_base, protect_len
 
-        return names 
+def lock(obj):
+    pb, ln = _page_range(obj)
 
-######################################################
-#                SEPRATION FOR BENCHMARK
-#######################################################
+    if _libc.mprotect(
+        ctypes.c_void_p(pb),
+        ctypes.c_size_t(ln),
+        PROT_READ
+    ) != 0:
+        print("Failed to lock the variable")
 
-class Parse2():
-    def __init__(self, path):
+    return pb, ln
 
-        self.path = path
-        self.content = None
-        self.is_func = lambda node : isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        self.is_lambda = lambda node: isinstance(node, ast.Lambda)
-        self.is_arg = lambda node: isinstance(node, ast.arg)
-        self.is_comp = lambda node: isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
-        self.is_array = lambda node: isinstance(node, (_ast.Tuple, _ast.List))
-        self.is_starred = lambda node: isinstance(node, ast.Starred)
-        self.is_name = lambda node: isinstance(node, _ast.Name)
+def unlock(obj):
+    if _libc.mprotect(
+        ctypes.c_void_p(page_base),
+        ctypes.c_size_t(length),
+        PROT_READ | PROT_WRITE
+    ) != 0:
+        print("Failed to unlock the object")
 
-    def parse_code(self):
-        with open(self.path, "r") as f:
-            content = f.read()
-        content = ast.parse(content)
-        self.content = content
-        return content
-
-    def extract_name(self, owner = "module"):
-
-        names = set()
-        
-        if self.is_func(node):
-            owner = owner + "." + node.name
-        
-        elif is_lambda(node):
-            owner = owner + ".<lambda>"
-        
-        elif self.is_comp(node):
-            owner = owner + ".<comprehension>"
-        
-        if hasattr(node, "targets"):
-            for sub_node in node.targets:
-                names |= self.extract_name(sub_node, owner)
-
-        elif hasattr(node, "target"):
-            node = node.target
-            
-        if self.is_name(node):
-            names.add(node.id)
-        
-        elif self.is_arg(node):
-            names.add(ast.arg)
-
-        elif self.is_array(node) :
-            for elt in node.elts:
-                names |= self.extract_name(elt, owner)
-        
-        elif self.is_starred(node):
-            names |= extract_target_names(node.value, owner)
-        
-        for child in ast.iter_child_nodes(node):
-            names |= self.extract_name(child, owner)
-
-        return names 
-
-#######################################################
-#                SEPRATION FOR BENCHMARK
-#######################################################
-def parse_code(path = "/workspaces/WaterCodeFlow/sample.py"): # change this default path later
-    
-    with open(path, "r") as f: 
-        content = f. read()
-    content = ast.parse(content)
-
-     
-    return content
-
-def extract_name(node, owner = "module"):
-
-    names = set()
-    
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        owner = owner + "." + node.name
-    
-    elif isinstance(node, ast.Lambda):
-        owner = owner + ".<lambda>"
-    
-    elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-        owner = owner + ".<comprehension>"
-    
-    if hasattr(node, "targets"):
-        for sub_node in node.targets:
-            names |= extract_name(sub_node, owner)
-
-    elif hasattr(node, "target"):
-        node = node.target
-            
-    if isinstance(node, _ast.Name):
-        names.add(node.id)
-
-    elif isinstance(node, (ast.arg)):
-        names.add(node.arg)
-
-    elif isinstance(node, (_ast.Tuple, _ast.List)) :
-        for elt in node.elts:
-            names |= extract_name(elt, owner)
-    
-    elif isinstance(node, ast.Starred):
-        names |= extract_target_names(node.value, owner)
-    
-
-    for child in ast.iter_child_nodes(node):
-        names |= extract_name(child, owner)
-
-    return names 
-
-def run_bench():
-    start_class = time.perf_counter()
-    parser = Parse("/workspaces/WaterCodeFlow/sample.py")     
-    content = parser.parse_code()
-    done = parser.extract_name(content)
-    time_class = time.perf_counter() - start_class
-
-    start_class2 = time.perf_counter()
-    parser2 = Parse2("/workspaces/WaterCodeFlow/sample.py")
-    content = parser2.parse_code()
-    done = parser.extract_name(content)
-    time_class2 = time.perf_counter() - start_class2
-
-    start_trad = time.perf_counter()
-    content = parse_code("/workspaces/WaterCodeFlow/sample.py")
-    done = extract_name(content)
-    time_trad = time.perf_counter() - start_trad
-
-    return {'time_no_lambda': time_class,'time_lambda': time_class2,'time_traditional': time_trad}
-
-results = [run_bench() for _ in range(10000)]
-
-averages = {
-    key: sum(r[key] for r in results) / len(results)
-    for key in ('time_no_lambda', 'time_lambda', 'time_traditional')
-}
-
-print(dict(sorted(averages.items(), key=lambda item: item[1])))
+def is_isolate(obj, threshold = 128_000):
+    size = get_size(obj)
+    return size >= threshold

@@ -33,8 +33,9 @@ def get_size(obj):
 
 def _page_range(obj):
 
-    addr = ctypes.addressof(ctypes.c_char.from_buffer(obj)) # get the address of obj
-    size = get_size(obj)
+    addr = ctypes.addressof(ctypes.c_char.from_buffer(obj))
+    size = memoryview(obj).nbytes
+
     page_base = addr - (addr % PAGE_SIZE) # get the base addr of page 
     prot_len = addr - page_base + size
     protect_len = (prot_len+PAGE_SIZE -1 ) // PAGE_SIZE*PAGE_SIZE
@@ -52,14 +53,22 @@ def lock(obj):
 
     return pb, ln
 
-def unlock(obj):
-    if _libc.mprotect(
-        ctypes.c_void_p(page_base),
-        ctypes.c_size_t(length),
-        PROT_READ | PROT_WRITE
-    ) != 0:
+def unlock(obj, page_base, length):
+    if _libc.mprotect(ctypes.c_void_p(page_base), ctypes.c_size_t(length), PROT_READ | PROT_WRITE) != 0:
         print("Failed to unlock the object")
 
 def is_isolate(obj, threshold = 128_000):
-    size = get_size(obj)
+    size = memoryview(obj).nbytes
     return size >= threshold
+
+def watch(obj):
+    lock(obj)
+
+variable = bytearray(129_000)
+lock(variable)
+variable[0] = 0xFF
+
+### i dont think i can recover an execution in python with this 
+# segfault cant be caught in python and be set to error handling in python from my search 
+# so i will just not do it.... switching approach. Also i am writing this to keep a mental track of what i tried, writing it keeps it in my memory 
+# i think i am gonna need to switch over to c for this. I dont know much about it, but i will try 
