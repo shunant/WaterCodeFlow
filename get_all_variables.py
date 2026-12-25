@@ -5,7 +5,7 @@ class Parse():
     def __init__(self, path):
 
         self.path = path
-        self.content = None
+        self.content = None 
         self.is_func = lambda node : isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         self.is_lambda = lambda node: isinstance(node, ast.Lambda)
         self.is_arg = lambda node: isinstance(node, ast.arg)
