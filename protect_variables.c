@@ -21,10 +21,11 @@ Huh
 #include <stdio.h>
 #include <sys/mman.h>
 #include <unistd.h>
+static PyTypeObject WatcherType;
 
 typedef struct{
     PyObject_HEAD
-    Py_Object *wrapped;
+    PyObject *wrapped;
     PyObject *callback;
 } WatcherObject;
 
@@ -37,8 +38,9 @@ static int notify_change(WatcherObject *self, const char *action){
     return 0;
 }
 
+static PyObject *wrap_object(PyObject *target, PyObject *callback); // a declaration to make it variable for maybe_wrap_child 
 
-static PyObject maybe_wrap_child(WatcherObject *parent, PyObject *child){
+static PyObject *maybe_wrap_child(WatcherObject *parent, PyObject *child){
     if (!child || child == Py_None){
         return NULL;
     };
@@ -48,9 +50,7 @@ static PyObject maybe_wrap_child(WatcherObject *parent, PyObject *child){
     return wrapped_child;
 }
 
-#define UNWRAP(obj) (
-    Py_IS_TYPE(obj, &WatcherType) ? ((WatcherObject *)obj) -> wrapper : (obj) // condition? if true: if false, unwraps the obj
-)
+#define UNWRAP(obj) (Py_IS_TYPE((obj), &WatcherType) ? ((WatcherObject *)(obj))->wrapped : (obj))
 
 
 static void Watcher_dealloc(WatcherObject *self) {
@@ -77,7 +77,7 @@ static int Watcher_setitem(WatcherObject *self, PyObject *key, PyObject *value){
     if (!value || value == Py_None){
         PyObject_DelItem(self->wrapped, key);
     };
-    return PyObject_SetAttr(self->wrapped, key, value);
+    return PyObject_SetItem(self->wrapped, key, value);
 }
 
 static PyObject *Watcher_subscript(WatcherObject *self, PyObject *key){
@@ -85,7 +85,7 @@ static PyObject *Watcher_subscript(WatcherObject *self, PyObject *key){
     return maybe_wrap_child(self, item);
 }
 
-static Py_ssize_t *Watcher_length(WatcherObject *self){
+static Py_ssize_t Watcher_length(WatcherObject *self){
     return PyObject_Length(self->wrapped);
 }
 
@@ -99,24 +99,17 @@ static PyObject *Watcher_hash(WatcherObject *self){
 
 static PyObject *Watcher_call(WatcherObject *self, PyObject *args, PyObject *kwargs){ // if the to be traced is actually callable, idk why would anyone choose to track a func or what he would expect but i have to keep it just in case of accident 
     if (notify_change(self, "call") < 0 ) return NULL;
-    PyObject *res = PyObject_call(self->wrapped, args, kwargs)
+    PyObject *res = PyObject_Call(self->wrapped, args, kwargs);
     return maybe_wrap_child(self, res);
 }
 
-#define DEFINE_BINARY(NAME, CAPI_FUNC)                                          \
-    static PyObject *Watcher_##NAME(PyObject *a, PyObject *b) {                \
-        PyObject *left  = UNWRAP(a);                                           \
-        PyObject *right = UNWRAP(b);                                           \
-        return CAPI_FUNC(left, right);                                         \
-    }
 // below code useful for defining multiple operations like add subtract etc. easily 
 #define DEFINE_BINARY(NAME, CAPI_FUNC) \
-    static PyObject *Watcher_##Name(PyObject *a, PyObject *b){ \
+    static PyObject *Watcher_##NAME(PyObject *a, PyObject *b){ \
         PyObject *left = UNWRAP(a);                             \
-        PyObject *right = UNWRAP(B);                             \
+        PyObject *right = UNWRAP(b);                             \
         return CAPI_FUNC(left, right);                            \
-    }
-
+    };
 DEFINE_BINARY(add, PyNumber_Add);
 DEFINE_BINARY(subtract, PyNumber_Subtract);
 DEFINE_BINARY(multiply, PyNumber_Multiply);
@@ -130,9 +123,9 @@ DEFINE_BINARY(xor, PyNumber_Xor);
 DEFINE_BINARY(or, PyNumber_Or);
 DEFINE_BINARY(floor_divide, PyNumber_FloorDivide);
 DEFINE_BINARY(true_divide, PyNumber_TrueDivide);
-DEEFINE_BINARY(matrix_multiply, PyNumber_MatrixMultiply);
+DEFINE_BINARY(matrix_multiply, PyNumber_MatrixMultiply);
 
-static PyObject *Watcher_power(PyObject *a, PyObject *b, int* mod){
+static PyObject *Watcher_power(PyObject *a, PyObject *b, PyObject *mod){
     return PyNumber_Power(UNWRAP(a), UNWRAP(b), UNWRAP(mod));
 }
 
@@ -149,37 +142,37 @@ static PyObject *Watcher_invert(WatcherObject *a){
     return PyNumber_Invert(a->wrapped);
 }
 
-static int *Watcher_bool(WatcherObject *self) {
+static int Watcher_bool(WatcherObject *self) {
     return PyObject_IsTrue(self->wrapped);
 }
 
-#define DEFINE_INPLACE_BINARY(NAME, CAPI_FUNC, ACTION_STR) \
-    static PyObject*Watcher_##NAME(WatcherObject *self, PyObject *other){
-        if (notify_change(self, ACTION_STR) < 0){return -1;};          \
-        PyObject *res = CAPI_FUNC(self->wrapped, UNWRAP(other)) ;       \
-        if (!res){return NULL;};                                         \
-        Py_DECREF(self->wrapped) ;                                        \
+#define DEFINE_INPLACE_BINARY(NAME, CAPI_FUNC, ACTION_STR)                  \
+    static PyObject *Watcher_##NAME(WatcherObject *self, PyObject *other) { \
+        if (notify_change(self, ACTION_STR) < 0) return NULL;              \
+        PyObject *res = CAPI_FUNC(self->wrapped, UNWRAP(other));           \
+        if (!res) return NULL;                                             \
+        Py_DECREF(self->wrapped);                                          \
         self->wrapped = res;                                               \
-        Py_INCREF(self->wrapped);                                           \
-        return (PyObject *)self;                                             \
+        Py_INCREF(self);                                                   \
+        return (PyObject *)self;                                           \
     }
 
 DEFINE_INPLACE_BINARY(inplace_add, PyNumber_InPlaceAdd, "inplace_add");
-DEFINE_INPLACE_BINARY(inplace_substract, PyNumber_InPlaceSubtract, "inplace_subtract");
+DEFINE_INPLACE_BINARY(inplace_subtract, PyNumber_InPlaceSubtract, "inplace_subtract");
 DEFINE_INPLACE_BINARY(inplace_multiply, PyNumber_InPlaceMultiply, "inplace_multiply");
-DEFINE_INPLACE_BINARY(inplace_remainder, PyNumber_InPlaceRemainer, "inplace_remainder");
+DEFINE_INPLACE_BINARY(inplace_remainder, PyNumber_InPlaceRemainder, "inplace_remainder");
 DEFINE_INPLACE_BINARY(inplace_lshift, PyNumber_InPlaceLshift, "inplace_lshift");
 DEFINE_INPLACE_BINARY(inplace_rshift, PyNumber_InPlaceRshift, "inplace_rshift");
-DEFINE_INPLACE_BINARY(inplace_xor, PyNumber_InplaceXor, "inplace_xor");
-DEFINE_INPLACE_BINARY(inplace_and, Pynumber_InplaceAnd, "inplace_and");
-DEFINE_INPLACE_BINARY(inplace_or, PyNumber_InplaceOr, "inplace_or");
+DEFINE_INPLACE_BINARY(inplace_xor, PyNumber_InPlaceXor, "inplace_xor");
+DEFINE_INPLACE_BINARY(inplace_and, Pynumber_InPlaceAnd, "inplace_and");
+DEFINE_INPLACE_BINARY(inplace_or, PyNumber_InPlaceOr, "inplace_or");
 DEFINE_INPLACE_BINARY(inplace_floor_div, PyNumber_InPlaceFloorDivide, "inplace_floor_divide");
 DEFINE_INPLACE_BINARY(inplace_true_div, PyNumber_InPlaceTrueDivide, "inplace_true_divide");
 DEFINE_INPLACE_BINARY(inplace_matrix_mult, PyNumber_InPlaceMatrixMultiply, "inplace_matrix_multiply");
 DEFINE_INPLACE_BINARY(sq_inplace_concat, PySequence_InPlaceConcat, "inplace_concat");
 
 static PyObject *Watcher_inplace_power(WatcherObject *self, PyObject *other, int *mod){
-    if (notify_change(self, "inplace_power")< 0) {return -1;};
+    if (notify_change(self, "inplace_power")< 0) {return NULL;};
     PyObject *result = PyNumber_InPlacePower(self->wrapped, UNWRAP(other), UNWRAP(mod));
     if (!result) return NULL;
     Py_DECREF(self->wrapped);
@@ -189,16 +182,16 @@ static PyObject *Watcher_inplace_power(WatcherObject *self, PyObject *other, int
 
 };
 
-static PyObject *Watcher_sq_inplace_repeat(WatcherObject *self, Py_ssize_t count){
+static PyObject *Watcher_inplace_sq_repeat(WatcherObject *self, Py_ssize_t count){
     if (notify_change(self, "sq_inplace_repeat") < 0 ) return NULL;
     PyObject *res = PySequence_InPlaceRepeat(self->wrapped, count);
-    if (!result){
-        return NULL
+    if (!res){
+        return NULL;
     };
     Py_DECREF(self->wrapped);
     self->wrapped = res;
     Py_INCREF(self->wrapped);
-    return (PyObject *)self
+    return (PyObject *)self;
 };
 typedef struct {
     PyObject_HEAD
@@ -210,11 +203,11 @@ typedef struct {
 static void WatcherIter_dealloc(WatcherIterObject *obj){
     Py_XDECREF(obj -> inner_iter);
     Py_XDECREF(obj -> parent);
-    Py_TYPE(self)->tp_free((PyObject *)self);
+    Py_TYPE(obj)->tp_free((PyObject *)obj);
 }
 
 static PyObject *WatcherIter_next(WatcherIterObject *self){
-    PyObject *item = PyIter_Next(self->inner_inter);
+    PyObject *item = PyIter_Next(self->inner_iter);
     if (!item){return NULL;};
     return maybe_wrap_child(self->parent, item);
 }
@@ -229,7 +222,7 @@ static PyTypeObject WatcherIterType = { // this is how the actual iter obj behav
     .tp_name = "protect_variables.WatcherIter", // name of the type 
     .tp_basicsize = sizeof(WatcherIterObject), // The size to give to python so it can alloc that for this 
     .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_dealloc = (destructor)WatcherIterObject_dealloc, // what happens when the iterator is destoryed -> break happens 
+    .tp_dealloc = (destructor)WatcherIter_dealloc, // what happens when the iterator is destoryed -> break happens 
     .tp_iter = WatcherIter_iter, // what happens when someone does itr(iterator) -> currently just returns self
     .tp_iternext = (iternextfunc)WatcherIter_next // what happens when someone does next(iterator)
 };
@@ -241,13 +234,13 @@ static PyObject *wrap_iter(PyObject *inner_item, WatcherObject *parent){
         return NULL;
     }
     Py_INCREF(parent);
-    it->inner_item = inner_item; // puts iterator into the object 
+    it->inner_iter = inner_item; // puts iterator into the object 
     it->parent = parent; //puts the actual content of the parent into the object 
     return (PyObject *)it; // returns as a python object 
 }
 
 static PyObject *Watcher_iter(WatcherObject *item){ // this gets the original item
-    PyObject *nxt = PyObject_Next(item->wrapped); //made the iterator 
+    PyObject *nxt = PyObject_GetIter(item->wrapped); //made the iterator 
     if (!nxt){return NULL;};
     return wrap_iter(nxt, item); // give the iterator and actual content to the wraper
 }
@@ -258,10 +251,10 @@ typedef struct {
     PyObject *method;
 } MethodHookObject;
 
-static PyObject *MethodHook_dealloc(MethodHookObject *self){
+static void *MethodHook_dealloc(MethodHookObject *self){
     Py_XDECREF(self->watcher);
-    Py_XDECREF(self->method)
-    Py_Type(self)-> tp_free((PyObject *)self)
+    Py_XDECREF(self->method);
+    Py_TYPE(self)-> tp_free((PyObject *)self);
 }
 
 static PyObject *MethodHook_call(MethodHookObject *self, PyObject *args, PyObject *kwargs){
@@ -272,12 +265,12 @@ static PyObject *MethodHook_call(MethodHookObject *self, PyObject *args, PyObjec
 
 static PyTypeObject MethodHookType = { // define the actual type of the object
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "protected_variables.MethodHook"
+    .tp_name = "protected_variables.MethodHook",
     .tp_basicsize = sizeof(MethodHookObject),
     .tp_flags= Py_TPFLAGS_DEFAULT,
     .tp_dealloc  = (destructor)MethodHook_dealloc,
-    .tp_call = (ternaryfunc)MethodHook_Call
-}
+    .tp_call = (ternaryfunc)MethodHook_call
+};
 
 static PyObject *Watcher_getattro(WatcherObject *self, PyObject *name){
     PyObject *attr = PyObject_GetAttr(self->wrapped, name);
@@ -286,7 +279,7 @@ static PyObject *Watcher_getattro(WatcherObject *self, PyObject *name){
     if (PyCallable_Check(attr)){
         MethodHookObject *hook = PyObject_New(MethodHookObject, &MethodHookType);
         if (!hook){Py_DECREF(attr); return NULL;};
-        Py_INCREF(self)
+        Py_INCREF(self);
         hook->watcher = self;
         hook->method = attr;
         return (PyObject *)hook;
@@ -302,7 +295,7 @@ static PyNumberMethods Watcher_as_number = {
     .nb_power = (ternaryfunc)Watcher_power,
     .nb_negative = (unaryfunc)Watcher_negative,
     .nb_positive = (unaryfunc)Watcher_positive,
-    .nb_absoulte = (unaryfunc)Watcher_absolute,
+    .nb_absolute = (unaryfunc)Watcher_absolute,
     .nb_bool = (inquiry)Watcher_bool,
     .nb_invert = (unaryfunc)Watcher_invert,
     .nb_lshift = Watcher_lshift,
@@ -325,14 +318,15 @@ static PyNumberMethods Watcher_as_number = {
     .nb_inplace_or = (binaryfunc)Watcher_inplace_or,
     .nb_inplace_floor_divide = (binaryfunc)Watcher_inplace_floor_div,
     .nb_inplace_true_divide = (binaryfunc)Watcher_inplace_true_div,
-    .nb_inplace_matrix_multiply = (binaryfunc)Watcher_inplace_matrix_multiply,
-}
+    .nb_inplace_matrix_multiply = (binaryfunc)Watcher_inplace_matrix_mult,
+    .nb_inplace_multiply = (binaryfunc)Watcher_inplace_multiply
+};
 
 static PySequenceMethods Watcher_as_sequence = {
     .sq_length = (lenfunc)Watcher_length,
     .sq_inplace_concat = (binaryfunc)Watcher_sq_inplace_concat,
     .sq_inplace_repeat = (ssizeargfunc)Watcher_inplace_sq_repeat
-}
+};
 
 static PyMappingMethods Watcher_as_mapping = {
     .mp_length = (lenfunc)Watcher_length,
@@ -357,11 +351,12 @@ static PyTypeObject WatcherType = {
     .tp_as_number = &Watcher_as_number,
     .tp_as_sequence = &Watcher_as_sequence,
     .tp_as_mapping = &Watcher_as_mapping 
-}
+};
 
-static PyObject *wrap_object(PyObject *target, PyObject *args){
+static PyObject *wrap_object(PyObject *target, PyObject *callback) {
     WatcherObject *proxy = PyObject_New(WatcherObject, &WatcherType);
-    if (!proxy){return NULL;};
+    if (!proxy) return NULL;
+
     Py_INCREF(target);
     Py_INCREF(callback);
     proxy->wrapped = target;
@@ -370,7 +365,7 @@ static PyObject *wrap_object(PyObject *target, PyObject *args){
 }
 
 static PyObject *watch(PyObject *self, PyObject *args){
-    PyObject *target,
+    PyObject *target;
     PyObject *callback = Py_None;
     if (!PyArg_ParseTuple(args, "O|O", &target, &callback)){
         return NULL;
