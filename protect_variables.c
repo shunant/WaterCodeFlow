@@ -26,19 +26,26 @@ static PyTypeObject WatcherType;
 typedef struct{
     PyObject_HEAD
     PyObject *wrapped;
+    PyObject *root;
     PyObject *callback;
 } WatcherObject;
 
 
 static int notify_change(WatcherObject *self, const char *action){
     if (self->callback && self->callback != Py_None){
-        PyObject *result = PyObject_CallFunction(self->callback, "s",action);
+        PyObject *result = PyObject_CallFunctionObjArgs(
+        self->callback,
+        PyUnicode_FromString(action),
+        self->wrapped,
+        self->root,
+        NULL
+    );
         if (!result){return -1;}   
         Py_DECREF(result);} // this decreases the refrence count.... basically saying that there are currently now n-1 user for this obj
     return 0;
 }
 
-static PyObject *wrap_object(PyObject *target, PyObject *callback); // a declaration to make it variable for maybe_wrap_child 
+static PyObject *wrap_object(PyObject *target, PyObject *callback, PyObject *root); // a declaration to make it variable for maybe_wrap_child 
 
 static PyObject *maybe_wrap_child(WatcherObject *parent, PyObject *child){
     if (!child || child == Py_None){
@@ -46,7 +53,7 @@ static PyObject *maybe_wrap_child(WatcherObject *parent, PyObject *child){
     };
     if (PyObject_TypeCheck(child, &WatcherType)){
         return child;};
-    PyObject *wrapped_child = wrap_object(child, parent -> callback);
+    PyObject *wrapped_child = wrap_object(child, parent -> callback, parent->root);
     return wrapped_child;
 }
 
@@ -352,24 +359,29 @@ static PyTypeObject WatcherType = {
     .tp_as_mapping = &Watcher_as_mapping 
 };
 
-static PyObject *wrap_object(PyObject *target, PyObject *callback) {
+static PyObject *wrap_object(PyObject *target, PyObject *callback, PyObject *root) {
     WatcherObject *proxy = PyObject_New(WatcherObject, &WatcherType);
     if (!proxy) return NULL;
 
     Py_INCREF(target);
     Py_INCREF(callback);
+    PyObject *actual_root = (root == NULL || root == Py_None) ? target : root;
+    Py_INCREF(actual_root);
     proxy->wrapped = target;
+    proxy->root = actual_root;
     proxy->callback = callback;
+
     return (PyObject *)proxy;
 }
 
 static PyObject *watch(PyObject *self, PyObject *args){
     PyObject *target;
     PyObject *callback = Py_None;
-    if (!PyArg_ParseTuple(args, "O|O", &target, &callback)){
+    PyObject *root = Py_None;
+    if (!PyArg_ParseTuple(args, "O|OO", &target, &callback, &root)){
         return NULL;
     }
-    return wrap_object(target, callback);
+    return wrap_object(target, callback, root);
 }
 //######################################################################################
 
