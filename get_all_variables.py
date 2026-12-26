@@ -2,13 +2,6 @@ import ast
 import _ast 
 
 
-#####TEMPORARY
-import pickle
-def save(var, path):
-    with open(path, "wb") as f:
-        pickle.dump(var, f)
-
-
 class Parse():
     def __init__(self, path):
 
@@ -67,7 +60,6 @@ class Parse():
             if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
                 if node.value.func.id == "globals":
                     
-                    save(node, "node.pkl")
                     if isinstance(node.slice, ast.Constant):
                         names.add((node.slice.value, owner))
                     elif isinstance(node.slice, ast.Name):
