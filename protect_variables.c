@@ -30,18 +30,59 @@ typedef struct{
     PyObject *callback;
 } WatcherObject;
 
+typedef struct {
+    PyObject *lineno;
+    PyObject *filename;
+} Metadata;
+
+static Metadata get_filename_lineno(void) {
+    Metadata meta = {NULL, NULL};
+
+    PyFrameObject *frame = PyEval_GetFrame();
+    if (!frame) return meta;
+
+    PyCodeObject *code = PyFrame_GetCode(frame);
+    if (!code) return meta;
+
+    int line = PyFrame_GetLineNumber(frame);
+    meta.lineno = PyLong_FromLong(line);
+    meta.filename = PyObject_GetAttrString((PyObject *)code, "co_filename");
+    Py_DECREF(code);
+
+    return meta;
+}
 
 static int notify_change(WatcherObject *self, const char *action){
     if (self->callback && self->callback != Py_None){
+
+        Metadata meta = get_filename_lineno();
+        if (!meta.lineno)   { meta.lineno = Py_None;   Py_INCREF(meta.lineno); }
+        if (!meta.filename) { meta.filename = Py_None; Py_INCREF(meta.filename); }
+
+        PyObject *action_obj = PyUnicode_FromString(action);
+        if (!action_obj) {
+            Py_DECREF(meta.lineno);
+            Py_DECREF(meta.filename);
+            return -1;
+        }
+
         PyObject *result = PyObject_CallFunctionObjArgs(
-        self->callback,
-        PyUnicode_FromString(action),
-        self->wrapped,
-        self->root,
-        NULL
-    );
-        if (!result){return -1;}   
-        Py_DECREF(result);} // this decreases the refrence count.... basically saying that there are currently now n-1 user for this obj
+            self->callback,
+            action_obj,
+            self->wrapped,
+            self->root,
+            meta.lineno,
+            meta.filename,
+            NULL
+        );
+
+        Py_DECREF(action_obj);
+        Py_DECREF(meta.lineno);
+        Py_DECREF(meta.filename);
+
+        if (!result) return -1;
+        Py_DECREF(result);
+    }
     return 0;
 }
 
@@ -58,7 +99,6 @@ static PyObject *maybe_wrap_child(WatcherObject *parent, PyObject *child){
 }
 
 #define UNWRAP(obj) (Py_IS_TYPE((obj), &WatcherType) ? ((WatcherObject *)(obj))->wrapped : (obj))
-
 
 static void Watcher_dealloc(WatcherObject *self) {
     const char *notice = "deleting_varible";
@@ -80,6 +120,7 @@ static int Watcher_setattro(WatcherObject *self, PyObject *key, PyObject *value)
     if (notify_change(self, "setattr") < 0){return -1;}; 
     return PyObject_SetAttr(self->wrapped, key, value); 
 }
+
 
 static int Watcher_setitem(WatcherObject *self, PyObject *key, PyObject *value){
     if (notify_change(self, "setitem") < 0){return -1;};
