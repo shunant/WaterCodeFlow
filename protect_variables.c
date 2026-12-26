@@ -61,10 +61,12 @@ static PyObject *maybe_wrap_child(WatcherObject *parent, PyObject *child){
 
 
 static void Watcher_dealloc(WatcherObject *self) {
+    const char *notice = "deleting_varible";
+    notify_change(self, notice);
     Py_XDECREF(self->wrapped); // This X decref thing just reduces the total no. of refrences but is NULL safe 
     Py_XDECREF(self->callback);
     Py_TYPE(self)->tp_free((PyObject *)self);
-}
+};
 
 static PyObject *Watcher_repr(WatcherObject *self){
     return PyObject_Repr(self->wrapped); // represent the wrapped object as the regular python print wold 
