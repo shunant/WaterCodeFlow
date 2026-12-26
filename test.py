@@ -1,37 +1,17 @@
-import protect_variables as pv 
+from get_all_variables import Parse
+import pickle
+from pprint import pprint 
 
-class Level3():
-    def __init__(self):
-        self.value = 1
+parser = Parse("sample.py")
+parser.parse_code()
+names = parser.extract_name()
+tf = []
+for name in names:
+   tf.append("some_var" in name)
+print(any(tf))
+pprint((names))
 
-class Level2():
-    def __init__(self):
-        self.child = Level3()
-        self.items = {'key': Level3}
-        self.seq = [Level3(), Level3()]
+with open("node.pkl", "rb") as f:
+    node = pickle.load(f)
 
-class Level1():
-    def __init__(self):
-        self.child = Level2()
-    def make_child(self):
-        return Level2()
-
-def callback(action):
-    print("Mutation detected:", action)
-
-var = Level1()
-var = pv.watch(var, callback)
-var.child.child.value = 3
-
-result = var.make_child()
-result.child.value = 5
-
-events = []
-
-def callback(action):
-    events.append(action)
-    print(f"  [beep] action={action!r}")
-
-var = Level1()
-var = pv.watch(var,callback)
-var.child.child.value+=10
+print(node)

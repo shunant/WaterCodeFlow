@@ -1,6 +1,14 @@
 import ast
 import _ast 
 
+
+#####TEMPORARY
+import pickle
+def save(var, path):
+    with open(path, "wb") as f:
+        pickle.dump(var, f)
+
+
 class Parse():
     def __init__(self, path):
 
@@ -41,7 +49,7 @@ class Parse():
 
         elif hasattr(node, "target"):
             node = node.target
-            
+        
         if self.is_name(node) :
             names.add((node.id, owner, node.lineno))
         
@@ -51,11 +59,20 @@ class Parse():
         elif self.is_array(node) :
             for elt in node.elts:
                 names |= self.extract_name(elt, owner)
-        
+
         elif self.is_starred(node):
             names |= self.extract_name(node.value, owner)
-        
+
+        elif isinstance(node, ast.Subscript):
+            if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+                if node.value.func.id == "globals":
+                    
+                    save(node, "node.pkl")
+                    if isinstance(node.slice, ast.Constant):
+                        names.add((node.slice.value, owner))
+                    elif isinstance(node.slice, ast.Name):
+                        names.add((node.slice.id, owner, -1)) # here lineno as -1 means that the name of the variable is currently not-defined and would only come in practice once the variable in the name is actually defined and has its value 
+
         for child in ast.iter_child_nodes(node):
             names |= self.extract_name(child, owner)
-
         return names 
