@@ -1,12 +1,18 @@
+#todo- After completion of other main modules, this code should be converted to C or Rust.
 import ast
 import _ast 
 
+import pickle 
+def save(var, path="node.pkl"):
+    with open(path, "wb") as f:
+        pickle.dump(var,f)
 
 class Parse():
     def __init__(self, path):
 
         self.path = path
         self.content = None 
+
         self.is_func = lambda node : isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         self.is_lambda = lambda node: isinstance(node, ast.Lambda)
         self.is_arg = lambda node: isinstance(node, ast.arg)
@@ -46,6 +52,10 @@ class Parse():
         if self.is_name(node) :
             names.add((node.id, owner, node.lineno))
         
+        elif isinstance(node, ast.alias):
+            name = node.name if node.asname == None else node.asname
+            names.add((name, owner))
+        
         elif self.is_arg(node):
             names.add((node.arg, owner))
 
@@ -55,15 +65,24 @@ class Parse():
 
         elif self.is_starred(node):
             names |= self.extract_name(node.value, owner)
+        
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for name in node.names:
+                names |= self.extract_name(name, owner)
 
-        elif isinstance(node, ast.Subscript):
+        if isinstance(node, ast.Subscript):
             if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
                 if node.value.func.id == "globals":
                     
                     if isinstance(node.slice, ast.Constant):
+                        names.add((node.slice.value, "module"))
+                    elif isinstance(node.slice, ast.Name):
+                        names.add((node.slice.id+"(globals-def)", "module")) #global-def means defined using globals() and the name of the variable is based upon another variable and thus cannot be gotten
+                elif node.value.func.id == "locals":
+                    if isinstance(node.slice, ast.Constant):
                         names.add((node.slice.value, owner))
                     elif isinstance(node.slice, ast.Name):
-                        names.add((node.slice.id, owner, -1)) # here lineno as -1 means that the name of the variable is currently not-defined and would only come in practice once the variable in the name is actually defined and has its value 
+                        names.add((node.slice.id+"(locals-def)", owner)) # identical idea as global-def
 
         for child in ast.iter_child_nodes(node):
             names |= self.extract_name(child, owner)
