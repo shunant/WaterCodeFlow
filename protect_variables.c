@@ -125,10 +125,11 @@ static int Watcher_setattro(WatcherObject *self, PyObject *key, PyObject *value)
 
 
 static int Watcher_setitem(WatcherObject *self, PyObject *key, PyObject *value){
-    if (notify_change(self, "setitem") < 0){return -1;};
-    if (!value || value == Py_None){
-        PyObject_DelItem(self->wrapped, key);
-    };
+    if (!value) {
+        if (notify_change(self, "delitem") < 0) return -1;
+        return PyObject_DelItem(self->wrapped, key);
+    }
+    if (notify_change(self, "setitem") < 0) return -1;
     return PyObject_SetItem(self->wrapped, key, value);
 }
 
