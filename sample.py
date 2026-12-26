@@ -1,4 +1,6 @@
 counter = 0  # a global variable 
+nameigig = "some_var"
+globals()[nameigig] = 32
 
 def calculator(y):
 
