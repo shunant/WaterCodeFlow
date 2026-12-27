@@ -1,9 +1,9 @@
+from math import pi as PI, e as E
 counter = 0  # a global variable 
-nameigig = "some_var"
-globals()[nameigig] = 32
+
 
 def calculator(y):
-
+    
     result = y*2 
     result+=1  
 
@@ -90,6 +90,60 @@ def oneliners():
     a = 1; a+=1 ; a+=1
     return doubeled,z,w,a
 
+def func_based_init():
+    first_var = "c"
+    second_var = "d"
+
+    locals()['a'] = 1
+    globals()["b"] = 2
+    
+    locals()[first_var] = 3
+    globals()[second_var] = 4
+    h = {"x": "hi"}
+    suffix = "x"
+    globals()[f"var_{suffix}"] = 1          # JoinedStr (f-string)
+    globals()["prefix_" + suffix] = 1       # BinOp
+    globals()[f"var_{h['x']}"]
+
+    def get_key():
+        return "k"
+
+    globals()[get_key()] = 1                # Call
+    class Obj:
+        attr = "attrkey"
+
+    o = Obj()
+    globals()[o.attr] = 1                   # Attribute
+
+    # --- Case 3: aliased globals()/locals() ---
+    g = globals()
+    g["aliased_global"] = 1
+
+    def use_locals_alias():
+        l = locals()
+        l["aliased_local"] = 1
+
+    # --- Case 4: vars() ---
+    vars()["via_vars"] = 1
+
+    def use_vars_local():
+        vars()["via_vars_local"] = 1
+
+    # --- Case 5: nested/chained subscript ---
+    globals()["outer_dict"] = {}
+    globals()["outer_dict"]["inner_key"] = 1
+
+    # --- Case 6: multi-target chained assignment (control case — should work) ---
+    globals()["chain_a"] = globals()["chain_b"] = 1
+
+def errors():
+    try:
+        print(counter)
+        counter = 0
+    except Exception as E:
+        print("hello") 
+        telangana = 99
+
 def run_all():
     calculator(3)
     outer()
@@ -102,6 +156,8 @@ def run_all():
     swap()
     cleanup()
     oneliners()
-    
+    func_based_init()
+    errors()
+
 run_all()
 counter+=6
