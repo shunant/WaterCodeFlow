@@ -153,15 +153,23 @@ class Parse():
         elif self.is_starred(node):
             names |= self.extract_name(node.value, owner)
         
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for name in node.names:
-                names |= self.extract_name(name, owner)
-
+        elif isinstance(node, ast.TypeAlias):
+            if node.name:
+                names.add((node.name.id, owner))
+            
         elif isinstance(node, ast.ExceptHandler):
             if node.name:
                 names.add((node.name, owner, node.lineno))
-            save(node)
-            print("Saved the node")
+        
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            names.add((node.name, owner, node.lineno))
+
+        elif isinstance(node, ast.MatchMapping):
+            if node.rest:
+                names.add((node.rest, owner))
+
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add((node.name, owner, node.lineno))
         
         elif isinstance(node, ast.Subscript):
             kind = self._resolve_builtin_kind(node.value)
