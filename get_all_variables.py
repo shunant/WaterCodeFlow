@@ -3,15 +3,17 @@ import ast
 import _ast 
 
 import pickle 
+
 def save(var, path="node.pkl"):
     with open(path, "wb") as f:
         pickle.dump(var,f)
 
 class Parse():
     def __init__(self, path):
-
+        self.save = [] # remove
         self.path = path
         self.content = None 
+        self.builtin_aliases = {}
 
         self.is_func = lambda node : isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         self.is_lambda = lambda node: isinstance(node, ast.Lambda)
@@ -27,7 +29,70 @@ class Parse():
         content = ast.parse(content)
         self.content = content
         return content
+    
+    def _collect_builtin_aliases(self, node):
+        if isinstance(node, ast.Assign):
+            if (isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id in ("globals", "locals", "vars")
+                    and not node.value.args and not node.value.keywords):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        self.builtin_aliases[t.id] = node.value.func.id
+        for child in ast.iter_child_nodes(node):
+            self._collect_builtin_aliases(child)
 
+    def _unwrap_slice(self, slc):
+        """Handle pre-3.9 ast.Index wrapper transparently."""
+        if slc.__class__.__name__ == "Index":  # ast.Index, removed in 3.9+
+            return slc.value
+        return slc
+
+    def _resolve_builtin_kind(self, call_or_name_node):
+        node = call_or_name_node
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("globals", "locals", "vars"):
+                return node.func.id
+        elif isinstance(node, ast.Name):
+            return self.builtin_aliases.get(node.id)
+        return None
+
+    def _owner_for_kind(self, kind, owner):
+        owner = "module" if kind=="globals" else owner
+        return owner 
+    
+    def is_leaf(self, node):
+        return next(ast.iter_child_nodes(node), None) is None
+    
+    def _flatten_dynamic_definition(self, node, node_list=None):
+        if node_list is None:
+            node_list = []
+
+
+        if isinstance(node, ast.Name) or self.is_leaf(node):
+            node_list.append(node)
+            return node_list
+
+        for n in ast.iter_child_nodes(node):
+            self._flatten_dynamic_definition(n, node_list)
+
+        return node_list
+
+    def _handle_dynamic_definition(self, node, kind):
+
+        nodes = self._flatten_dynamic_definition(node)
+        final_name = f"<{kind.upper()}>"
+
+        for node in nodes:
+            if isinstance(node, ast.Constant):
+                final_name+=node.value
+            elif isinstance(node, ast.Name):
+                final_name+=f"<var({node.id})>"
+            elif isinstance(node, ast.FunctionDef):
+                final_name+=f"<func({node.name})>"
+            
+        return final_name, owner 
+        
     def extract_name(self, node = None,owner = "module"):
         if node is None:
             node = self.content
@@ -70,19 +135,38 @@ class Parse():
             for name in node.names:
                 names |= self.extract_name(name, owner)
 
-        if isinstance(node, ast.Subscript):
-            if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
-                if node.value.func.id == "globals":
+        elif isinstance(node, ast.ExceptHandler):
+            save(node)
+            print("Saved the node")
+        
+        elif isinstance(node, ast.Subscript):
+            kind = self._resolve_builtin_kind(node.value)
+            if kind is None: # this is first because its most likely, so to increase speed it is put first
+                pass
+            else:
+                name = self._handle_dynamic_definition(node.value, kind)
+                owner_kind = self._owner_for_kind(kind, owner)
+                names.add((name,owner_kind))
+
+            ### wrong code below---> commented not deleted because there could be things i could borrow from the code
+            # if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+            #     self.save.append(node)
+            #     if node.value.func.id == "globals":
                     
-                    if isinstance(node.slice, ast.Constant):
-                        names.add((node.slice.value, "module"))
-                    elif isinstance(node.slice, ast.Name):
-                        names.add((node.slice.id+"(globals-def)", "module")) #global-def means defined using globals() and the name of the variable is based upon another variable and thus cannot be gotten
-                elif node.value.func.id == "locals":
-                    if isinstance(node.slice, ast.Constant):
-                        names.add((node.slice.value, owner))
-                    elif isinstance(node.slice, ast.Name):
-                        names.add((node.slice.id+"(locals-def)", owner)) # identical idea as global-def
+            #         if isinstance(node.slice, ast.Constant):
+            #             self.save.remove(node) #to remove later 
+            #             names.add((node.slice.value, "module"))
+            #         elif isinstance(node.slice, ast.Name):
+            #             self.save.remove(node)
+            #             names.add((node.slice.id+"(globals-def)", "module")) #global-def means defined using globals() and the name of the variable is based upon another variable and thus cannot be gotten
+            #     elif node.value.func.id == "locals":
+            #         if isinstance(node.slice, ast.Constant):
+            #             self.save.remove(node)
+            #             names.add((node.slice.value, owner))
+            #         elif isinstance(node.slice, ast.Name):
+            #             self.save.remove(node)
+            #             names.add((node.slice.id+"(locals-def)", owner)) # identical idea as global-def
+
 
         for child in ast.iter_child_nodes(node):
             names |= self.extract_name(child, owner)
