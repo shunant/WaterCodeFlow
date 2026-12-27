@@ -27,6 +27,7 @@ class Parse():
         with open(self.path, "r") as f:
             content = f.read()
         content = ast.parse(content)
+        self._collect_builtin_aliases(content)
         self.content = content
         return content
     
@@ -63,13 +64,21 @@ class Parse():
     
     def is_leaf(self, node):
         return next(ast.iter_child_nodes(node), None) is None
-    
+    def _render_attribute_chain(self, node):
+        if isinstance(node, ast.Name):
+            return node.id
+        elif isinstance(node, ast.Attribute):
+            base = self._render_attribute_chain(node.value)
+            return f"{base}.{node.attr}"
+        else:
+
+            base = self._handle_dynamic_definition(node, "") 
+            return f"{base}.<attr>"
     def _flatten_dynamic_definition(self, node, node_list=None):
         if node_list is None:
             node_list = []
 
-
-        if isinstance(node, ast.Name) or self.is_leaf(node):
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Call)) or self.is_leaf(node):
             node_list.append(node)
             return node_list
 
@@ -77,22 +86,35 @@ class Parse():
             self._flatten_dynamic_definition(n, node_list)
 
         return node_list
+    
+    def _render_call_name(self, call_node):
+        func = call_node.func
+        if isinstance(func, ast.Name):
+            return func.id 
+        elif isinstance(func, ast.Attribute):
+            return self._render_attribute_chain(func)
+        else:
+            return "<...>"
 
     def _handle_dynamic_definition(self, node, kind):
-
         nodes = self._flatten_dynamic_definition(node)
         final_name = f"<{kind.upper()}>"
 
-        for node in nodes:
-            if isinstance(node, ast.Constant):
-                final_name+=node.value
-            elif isinstance(node, ast.Name):
-                final_name+=f"<var({node.id})>"
-            elif isinstance(node, ast.FunctionDef):
-                final_name+=f"<func({node.name})>"
+        for n in nodes:
+            if isinstance(n, ast.Constant):
+                final_name +=f".{n.value}"
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                final_name += f".<func({n.name})>"
+            elif isinstance(n, ast.Call):
+                final_name += f".<func({self._render_call_name(n)})>"
             
-        return final_name, owner 
-        
+            elif isinstance(n, ast.Attribute):
+                final_name += f".<attr({self._render_attribute_chain(n)})>"
+            elif isinstance(n, ast.Name):
+                final_name += f".<var({n.id})>"
+
+        return final_name
+    
     def extract_name(self, node = None,owner = "module"):
         if node is None:
             node = self.content
@@ -138,16 +160,17 @@ class Parse():
         elif isinstance(node, ast.ExceptHandler):
             save(node)
             print("Saved the node")
-        
         elif isinstance(node, ast.Subscript):
+
             kind = self._resolve_builtin_kind(node.value)
-            if kind is None: # this is first because its most likely, so to increase speed it is put first
+            if kind is None or not isinstance(node.ctx, ast.Store):
                 pass
             else:
-                name = self._handle_dynamic_definition(node.value, kind)
+                slc = self._unwrap_slice(node.slice)
+                name = self._handle_dynamic_definition(slc, kind)
                 owner_kind = self._owner_for_kind(kind, owner)
-                names.add((name,owner_kind))
-
+                names.add((name, owner_kind))
+                
             ### wrong code below---> commented not deleted because there could be things i could borrow from the code
             # if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
             #     self.save.append(node)
