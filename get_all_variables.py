@@ -158,10 +158,12 @@ class Parse():
                 names |= self.extract_name(name, owner)
 
         elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                names.add((node.name, owner, node.lineno))
             save(node)
             print("Saved the node")
+        
         elif isinstance(node, ast.Subscript):
-
             kind = self._resolve_builtin_kind(node.value)
             if kind is None or not isinstance(node.ctx, ast.Store):
                 pass
@@ -171,26 +173,6 @@ class Parse():
                 owner_kind = self._owner_for_kind(kind, owner)
                 names.add((name, owner_kind))
                 
-            ### wrong code below---> commented not deleted because there could be things i could borrow from the code
-            # if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
-            #     self.save.append(node)
-            #     if node.value.func.id == "globals":
-                    
-            #         if isinstance(node.slice, ast.Constant):
-            #             self.save.remove(node) #to remove later 
-            #             names.add((node.slice.value, "module"))
-            #         elif isinstance(node.slice, ast.Name):
-            #             self.save.remove(node)
-            #             names.add((node.slice.id+"(globals-def)", "module")) #global-def means defined using globals() and the name of the variable is based upon another variable and thus cannot be gotten
-            #     elif node.value.func.id == "locals":
-            #         if isinstance(node.slice, ast.Constant):
-            #             self.save.remove(node)
-            #             names.add((node.slice.value, owner))
-            #         elif isinstance(node.slice, ast.Name):
-            #             self.save.remove(node)
-            #             names.add((node.slice.id+"(locals-def)", owner)) # identical idea as global-def
-
-
         for child in ast.iter_child_nodes(node):
             names |= self.extract_name(child, owner)
         return names 
