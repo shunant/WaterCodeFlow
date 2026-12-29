@@ -1,6 +1,6 @@
 # sole pourpose of this file is to clean-up and optimize the code i had written in non_instruction_lines.py and instruction_lines.py
-## completed the non changing lines funcs soo the only thing remaining is testing
-
+# completed the non changing lines funcs soo the only thing remaining is testing
+###########
 import ast 
 class LineFilter():
     def __init__(self, path = "main.py", code_str = None, known_pure_functions = list()):
