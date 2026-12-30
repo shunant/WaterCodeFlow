@@ -2,16 +2,26 @@
 # completed the non changing lines funcs soo the only thing remaining is testing
 # next is to complete the instructions lines in this
 import ast 
-
+from collections import ChainMap
 class LineFilter():
     def __init__(self, path = "main.py", code_str = None, known_pure_functions = list()):
+
         self.path = path
+        self.BUILTIN_MUTATORS = {
+            list: {"append", 'extend', 'insert', 'remove', 'pop', 'clear', 'sort', 'reverse'},
+            dict: {'update', 'pop', 'popitem', 'clear', 'setdefault'},
+            set: {'and', 'discard', 'remove', 'pop', 'clear', 'update', 'intersection_update', 
+                  'difference_update', 'symmetric_difference_update'},
+            tuple: set(),
+        }
+        self.SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.GeneratorExp)
         self.code_str = code_str
         self.out_changes = []
         self.out_not_changes = []
         self.source_node = self.parse_code()
         self.known_pure_functions = known_pure_functions # to be changed 
         self._call_resolutions = self._build_call_resolutions(self.source_node)
+        self.known_types = {}
         self.SAFE_NODES = (
             ast.Expression, ast.Module, 
             ast.Constant, 
@@ -27,15 +37,45 @@ class LineFilter():
             ast.Load, 
             ast.Slice, 
             ast.JoinedStr, ast.FormattedValue)
+        
+    def lines_no_changes(self):
 
-    def parse_code(self):
-        self.code_str = self.code_str if self.code_str else open(self.path, "r").read()
-        if not self.code_str:
-            raise ValueError("Code String and Path both missing")
-        return ast.parse(self.code_str)
+        self.find_pure_func(self.source_node) # run the finding of pure funcs
+        
+        return self.find_pure_expr_lines(self.source_node)
+    
 
-    def is_leaf(self, node: ast.AST) -> bool:
-        return next(ast.iter_child_nodes(node), None) is None
+    def find_pure_expr_lines(self, node):
+        
+        if isinstance(node, (ast.If, ast.While, ast.For)):
+            
+            if hasattr(node, "test") and self.pure_expression(node.test): # hasattr because for doesnt have 'test' arg
+                self.out_not_changes.append(node.test) # check the expr and the body differently 
+            
+            for branch in (node.orelse, node.body):
+                for n in branch:
+                    if self.pure_expression(n):
+                        self.out_not_changes.append(n)
+
+        elif isinstance(node, ast.stmt) and self.pure_expression(node):
+            self.out_not_changes.append(node)
+
+        if isinstance(node, (ast.stmt, ast.Module)):
+            for n in ast.iter_child_nodes(node):
+                if n is not None:
+                    self.find_pure_expr_lines(n)
+        return self.out_not_changes
+    
+    def find_pure_func(self,node, _first_pass = True):
+
+        for func in self._find_funcs(node):
+            
+            if func in self.known_pure_functions:    
+                continue 
+            
+            elif self.pure_expression(func):
+                self.known_pure_functions.append(func)
+        return self.known_pure_functions    
     
     def pure_expression(self, node):
         if isinstance(node, ast.Name) :
@@ -81,28 +121,7 @@ class LineFilter():
             return all(self.pure_expression(c) for c in ast.iter_child_nodes(node))
         
         return False
-    
-    def find_pure_expr_lines(self, node):
-        
-        if isinstance(node, (ast.If, ast.While, ast.For)):
-            
-            if hasattr(node, "test") and self.pure_expression(node.test): # hasattr because for doesnt have 'test' arg
-                self.out_not_changes.append(node.test) # check the expr and the body differently 
-            
-            for branch in (node.orelse, node.body):
-                for n in branch:
-                    if self.pure_expression(n):
-                        self.out_not_changes.append(n)
-                        
-        elif isinstance(node, ast.stmt) and self.pure_expression(node):
-            self.out_not_changes.append(node)
 
-        if isinstance(node, (ast.stmt, ast.Module)):
-            for n in ast.iter_child_nodes(node):
-                if n is not None:
-                    self.find_pure_expr_lines(n)
-        return self.out_not_changes
-    
     def _find_funcs(self, node ):
         
         func_defs = []
@@ -115,6 +134,16 @@ class LineFilter():
 
         return func_defs
     
+    
+    def parse_code(self):
+        self.code_str = self.code_str if self.code_str else open(self.path, "r").read()
+        if not self.code_str:
+            raise ValueError("Code String and Path both missing")
+        return ast.parse(self.code_str)
+
+    def is_leaf(self, node: ast.AST) -> bool:
+        return next(ast.iter_child_nodes(node), None) is None
+
     def _build_call_resolutions(self, node, scopes= None, resolutions = None):
         
         if scopes is None:
@@ -167,19 +196,134 @@ class LineFilter():
             scopes.pop()
         return resolutions
 
-    def find_pure_func(self,node, _first_pass = True):
+    #########
+    def infer_literal_type(self, node, known_types):
+        if isinstance(node, ast.List):
+            return list
+        elif isinstance(node, ast.Dict):
+            return dict
+        elif isinstance(node, ast.Set):
+            return set
+        elif isinstance(node, ast.Tuple):
+            return tuple
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("list", "dict", "set", "tuple"):
+                return {"list": list, "dict": dict, "set": set, "tuple": tuple}[node.func.id]
+        elif isinstance(node, ast.Name):
+            return known_types.get(node.id)
+        return None
 
-        for func in self._find_funcs(node):
-            
-            if func in self.known_pure_functions:    
-                continue 
-            
-            elif self.pure_expression(func):
-                self.known_pure_functions.append(func)
-        return self.known_pure_functions    
-    
-    def lines_no_changes(self):
-        self.find_pure_func(self.source_node) # run the finding of pure funcs
-        #print(self.known_pure_functions) so far its working 
-        
-        return self.find_pure_expr_lines(self.source_node)
+    def is_store_target(self, node):
+        if isinstance(node, ast.Delete):
+            return True
+        return hasattr(node, "ctx") and isinstance(node.ctx, (ast.Store, ast.Del))
+
+    def collect_ambiguous_assignments(self, stmts, known_types):
+        names = set()
+        for stmt in stmts:
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Assign) and self.infer_literal_type(n.value, known_types) is None:
+                    for t in n.targets:
+                        for nm in ast.walk(t):
+                            if isinstance(nm, ast.Name):
+                                names.add(nm.id)
+                elif isinstance(n, ast.AnnAssign) and n.value is not None:
+                    if self.infer_literal_type(n.value, known_types) is None and isinstance(n.target, ast.Name):
+                        names.add(n.target.id)
+                elif isinstance(n, (ast.AugAssign, ast.NamedExpr, ast.For)) and isinstance(n.target, ast.Name):
+                    names.add(n.target.id)
+        return names
+
+    def _set_or_pop(self, name, inferred, known_types):
+        if inferred is not None:
+            known_types[name] = inferred
+        else:
+            known_types.pop(name, None)
+
+    def handle_assign_like(self, node, known_types):
+        if isinstance(node, ast.Assign):
+            inferred = self.infer_literal_type(node.value, known_types)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self._set_or_pop(target.id, inferred, known_types)
+                else:
+                    for n in ast.walk(target):
+                        if isinstance(n, ast.Name):
+                            known_types.pop(n.id, None)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            if node.value is not None and isinstance(node.target, ast.Name):
+                self._set_or_pop(node.target.id, self.infer_literal_type(node.value, known_types), known_types)
+        elif isinstance(node, (ast.AugAssign, ast.For)):
+            if isinstance(node.target, ast.Name):
+                known_types.pop(node.target.id, None)
+
+    def definitely_changes(self):
+        return self._definitely_changes(self.source_node, self.known_types, self.out_changes)
+
+    def _definitely_changes(self, node, known_types, out):
+
+        if isinstance(node, self.SCOPE_NODES):  # tuple, built once in __init__ — no per-call rebuild
+            # fresh, ISOLATED dict: nothing inherited from the enclosing scope.
+            # This is exactly what FunctionDef already did; now Lambda and the
+            # three comprehension types get the same isolation, so a loop var
+            # or param reusing an outer name can never corrupt it. Cheapest
+            # possible option — a brand-new empty dict, not a copy of anything.
+            inner_known_types = {}
+
+            if isinstance(node, self.SCOPE_NODES):
+                body = node.body
+            else:
+                
+                body = [node.elt] if hasattr(node, "elt") else [node.key, node.value]
+                body = [b for b in body if b is not None]
+
+            for stmt in body:
+                self._definitely_changes(stmt, inner_known_types, out)
+            return out
+
+        if isinstance(node, (ast.If, ast.For, ast.While)):
+
+            if isinstance(getattr(node, "test", None), ast.NamedExpr):
+                out.append(node.test)
+
+            branches = [node.body, node.orelse]
+            for branch in branches:
+                # ONE dict copy per branch, shared by every statement in it —
+                # this is the actual fix for the quadratic slowdown. The old
+                # per-statement `dict(known_types)` copied the whole dict once
+                # for EVERY statement in the branch instead of once total.
+                branch_scope = dict(known_types)
+                for stmt in branch:
+                    self._definitely_changes(stmt, branch_scope, out)
+
+            for branch in branches:
+                for name in self.collect_ambiguous_assignments(branch, known_types):
+                    known_types.pop(name, None)
+
+            if isinstance(node, ast.For):
+                self.handle_assign_like(node, known_types)
+            return out
+
+        self.handle_assign_like(node, known_types)
+
+        if self.is_store_target(node):
+            out.append(node)
+        elif isinstance(node, ast.NamedExpr):
+            out.append(node)
+        elif isinstance(node, ast.AugAssign):
+            out.append(node)
+
+        elif isinstance(node, ast.Call):
+            func = node.func
+            func_attr = getattr(func, "attr", None)
+
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                var_name = func.value.id
+                known = known_types.get(var_name)
+                if known is not None and func_attr in self.BUILTIN_MUTATORS.get(known, set()):
+                    out.append(node)
+
+        for child in ast.iter_child_nodes(node):
+            self._definitely_changes(child, known_types, out)
+
+        return out
