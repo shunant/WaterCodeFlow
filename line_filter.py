@@ -363,7 +363,7 @@ class LineFilter():
         # redundant bare name. .value still gets walked normally in every
         # case, since it can hide its own mutating call
         # (e.g. `x = some_list.pop()`, `counter += cache.pop()`).
-        already_reported_targets = ()
+        already_reported_targets = tuple()
 
         if isinstance(node, ast.Assign):
             out.append(node)
@@ -379,7 +379,7 @@ class LineFilter():
 
         elif isinstance(node, ast.AugAssign):
             out.append(node)
-            already_reported_targets = (node.target)
+            already_reported_targets = (node.target,)
 
         elif self.is_store_target(node):
             out.append(node)
