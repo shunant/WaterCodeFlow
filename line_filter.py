@@ -260,14 +260,46 @@ class LineFilter():
     def definitely_changes(self):
         return self._definitely_changes(self.source_node, self.known_types, self.out_changes)
 
+    def _build_enclosing_func_map(self):
+        # maps every line number to the name of the nearest enclosing
+        # function/method (or "<module>" if it's at top level), so a flagged
+        # node can be reported as "outer.inner (line 18)" instead of just "x".
+        line_to_func = {}
+
+        def walk(node, current_name):
+            # only claim THIS node's own starting line, not its whole span —
+            # otherwise a FunctionDef's range covers its children's lines too,
+            # and since it's visited first (pre-order), setdefault would let
+            # the parent's name win before any child gets a chance to claim
+            # its own line with the correct (nested) function name.
+            lineno = getattr(node, "lineno", None)
+            if lineno is not None:
+                line_to_func.setdefault(lineno, current_name)
+
+            next_name = current_name
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                next_name = f"{current_name}.{node.name}" if current_name != "<module>" else node.name
+
+            for child in ast.iter_child_nodes(node):
+                walk(child, next_name)
+
+        walk(self.source_node, "<module>")
+        return line_to_func
+
+    def describe(self, node):
+        """Human-readable location for a node returned by definitely_changes():
+        'funcname (line N): <unparsed source>'. Builds the line->function map
+        once per call to lines_no_changes()/definitely_changes() usage in a
+        batch of printing, not once per node — call _build_enclosing_func_map()
+        yourself and reuse it if you're printing many nodes (see example)."""
+        if not hasattr(self, "_enclosing_func_map"):
+            self._enclosing_func_map = self._build_enclosing_func_map()
+        func_name = self._enclosing_func_map.get(getattr(node, "lineno", None), "<module>")
+        return f"{func_name} (line {getattr(node, 'lineno', '?')}): {ast.unparse(node)}"
+
     def _definitely_changes(self, node, known_types, out):
 
         if isinstance(node, self.SCOPE_NODES):  # tuple, built once in __init__ — no per-call rebuild
-            # fresh, ISOLATED dict: nothing inherited from the enclosing scope.
-            # This is exactly what FunctionDef already did; now Lambda and the
-            # three comprehension types get the same isolation, so a loop var
-            # or param reusing an outer name can never corrupt it. Cheapest
-            # possible option — a brand-new empty dict, not a copy of anything.
             inner_known_types = {}
 
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -275,7 +307,6 @@ class LineFilter():
             elif isinstance(node, ast.Lambda):
                 body = [node.body]  # Lambda.body is a single expr, not a list
             else:
-                # GeneratorExp / ListComp / SetComp / DictComp share this shape
                 body = [node.elt] if hasattr(node, "elt") else [node.key, node.value]
                 body = [b for b in body if b is not None]
 
@@ -285,13 +316,6 @@ class LineFilter():
 
         if isinstance(node, (ast.If, ast.For, ast.While)):
 
-            # The loop/branch's own header can itself contain a store or a
-            # mutating call (`for x in range(3):` reassigns x every pass;
-            # `for item in cache.pop_all():` mutates cache; `if (y := f()):`
-            # or `while q.popleft():` mutate/bind too) — and previously this
-            # function only ever recursed into node.body / node.orelse, so
-            # none of that was ever visited. Walk the header explicitly,
-            # BEFORE the branches (it runs before/around them every pass).
             if isinstance(node, ast.For):
                 self._definitely_changes(node.target, known_types, out)
                 self._definitely_changes(node.iter, known_types, out)
@@ -300,10 +324,6 @@ class LineFilter():
 
             branches = [node.body, node.orelse]
             for branch in branches:
-                # ONE dict copy per branch, shared by every statement in it —
-                # this is the actual fix for the quadratic slowdown. The old
-                # per-statement `dict(known_types)` copied the whole dict once
-                # for EVERY statement in the branch instead of once total.
                 branch_scope = dict(known_types)
                 for stmt in branch:
                     self._definitely_changes(stmt, branch_scope, out)
@@ -318,24 +338,39 @@ class LineFilter():
 
         self.handle_assign_like(node, known_types)
 
-        # AugAssign (`counter += 1`) and NamedExpr (`y := f()`) get appended
-        # as the whole node below. Their own .target child independently
-        # re-satisfies is_store_target, so without this guard the SAME
-        # mutation gets reported a second time, one level down, as a bare
-        # Name (`counter += 1` AND, separately, `counter`). Track that
-        # target so the recursion at the bottom can skip just it — .value
-        # still gets walked normally, since it can hide its own mutating
-        # call (e.g. `counter += some_list.pop()`).
-        already_reported_target = None
+        # Assign (`x = 9`), AnnAssign (`x: int = 9`), AugAssign (`x += 1`)
+        # and NamedExpr (`y := f()`) all get appended as the WHOLE statement
+        # below, instead of relying on their .target child to independently
+        # match is_store_target one level down — which is what previously
+        # gave you only the bare name "x", never the actual line "x = 9".
+        # (Assign/AnnAssign didn't match is_store_target at all — that check
+        # only fires on something with a .ctx, and Assign/AnnAssign nodes
+        # themselves don't have one, only their .target(s) do — so they were
+        # never appended as a whole statement before now.)
+        #
+        # Track whichever target node(s) each one owns so the recursion at
+        # the bottom can skip just those — not because they're uninteresting,
+        # but to avoid re-reporting the same mutation a second time as a
+        # redundant bare name. .value still gets walked normally in every
+        # case, since it can hide its own mutating call
+        # (e.g. `x = some_list.pop()`, `counter += cache.pop()`).
+        already_reported_targets = ()
 
-        if self.is_store_target(node):
+        if isinstance(node, ast.Assign):
             out.append(node)
+            already_reported_targets = tuple(node.targets)  # can be >1: a = b = 1
+        elif isinstance(node, ast.AnnAssign):
+            out.append(node)
+            if node.target is not None:
+                already_reported_targets = (node.target,)
         elif isinstance(node, ast.NamedExpr):
             out.append(node)
-            already_reported_target = node.target
+            already_reported_targets = (node.target,)
         elif isinstance(node, ast.AugAssign):
             out.append(node)
-            already_reported_target = node.target
+            already_reported_targets = (node.target,)
+        elif self.is_store_target(node):
+            out.append(node)
 
         elif isinstance(node, ast.Call):
             func = node.func
@@ -348,7 +383,7 @@ class LineFilter():
                     out.append(node)
 
         for child in ast.iter_child_nodes(node):
-            if child is already_reported_target:
+            if any(child is t for t in already_reported_targets):
                 continue
             self._definitely_changes(child, known_types, out)
 
