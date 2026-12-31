@@ -50,8 +50,17 @@ class LineFilter():
         if isinstance(node, (ast.If, ast.While, ast.For)):
             
             if hasattr(node, "test") and self.pure_expression(node.test): # hasattr because for doesnt have 'test' arg
-                self.out_not_changes.append(node.test) # check the expr and the body differently 
-            
+                if isinstance(node, ast.If):
+                    to_append = ast.If(test=node.test,
+                        body=[],
+                        orelse=[]
+                    )
+                elif isinstance(node, ast.While):
+                    to_append = ast.While(test = node.test,
+                        body = [],
+                        orelse = []
+                    )
+                self.out_not_changes.append(to_append)
             for branch in (node.orelse, node.body):
                 for n in branch:
                     if self.pure_expression(n):
@@ -363,12 +372,15 @@ class LineFilter():
             out.append(node)
             if node.target is not None:
                 already_reported_targets = (node.target,)
+        
         elif isinstance(node, ast.NamedExpr):
             out.append(node)
             already_reported_targets = (node.target,)
+
         elif isinstance(node, ast.AugAssign):
             out.append(node)
-            already_reported_targets = (node.target,)
+            already_reported_targets = (node.target)
+
         elif self.is_store_target(node):
             out.append(node)
 
