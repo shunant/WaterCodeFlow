@@ -19,8 +19,10 @@ public:
         : 
           source_node(parse_code(get_code_str(file_path_obj, code_str_obj))),
           known_pure_functions(std::move(known_pure_functions)) {};  
-    enum class PyType { List, Dict, Set, Tuple };
-    std::unordered_map<PyType, std::vector<const std::string> > BUILTIN_MUTATORS = {
+    
+  enum class PyType { List, Dict, Set, Tuple };
+
+    std::unordered_map<PyType, std::vector<std::string> > BUILTIN_MUTATORS = {
         {PyType::List, {"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"}},
         {PyType::Dict, {"update", "pop", "popitem", "clear", "setdefault"}},
         {PyType::Set, {"and", "discard", "remove", "pop", "clear", "update", "intersection_update", 
@@ -75,7 +77,7 @@ public:
 
     static int hasattr(PyObject* obj, std::string attribute){
         int result = PyObject_HasAttrString(obj, attribute.c_str());
-        if (result<0){
+        if (result<0){ // if eroor occurs 
             PyErr_SetString(PyExc_RuntimeError, "Isinstance Evaluation Failed");
         }
         return result;
@@ -391,7 +393,6 @@ void init_python() {
     Py_Initialize();
     ast = PyImport_ImportModule("ast");
 }
-
 int main(){
     init_python();
     return 0;
