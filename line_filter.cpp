@@ -14,7 +14,7 @@ PyObject* ast = PyImport_ImportModule("ast");
 class LineFilter {
 public:
 
-    std::string code_str; // define the variables 
+    PyObject* source_node; // define the variables 
     using PyList = std::vector<PyObject*>;
     std::unordered_map<PyType, std::span<const std::string> > BUILTIN_MUTATORS = {
         {PyType::List, {"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"}},
@@ -34,6 +34,7 @@ public:
     PyList known_pure_functions;
     static PyObject* iter_child_nodes_func = get_ast_attr("iter_child_nodes");
     static std::unordered_map<std::string, PyObject*> ast_types;
+    std::unordered_map<PyObject*, bool> resolutions = build_call_resolutions(source_node);
 
     struct BuildCallFrame {
         PyObject* node;
@@ -183,11 +184,11 @@ public:
         size_t child_index = 0;
     };
 
-    std::unordered_map<PyObject*, PyObject*> build_call_resolutions(PyObject* root) {
+    std::unordered_map<PyObject*, bool> build_call_resolutions(PyObject* root, const std::vector<PyObject*>& known_pure_functions) {
         std::vector<std::unordered_map<std::string, PyObject*>> scopes;
         scopes.emplace_back();  // scopes = [{}]
 
-        std::unordered_map<PyObject*, PyObject*> resolutions;  
+        std::unordered_map<PyObject*, bool> resolutions;  // call-node -> "resolves to a known-pure function?"
 
         std::vector<BuildCallFrame> stack;
         stack.push_back(BuildCallFrame{root, /*owned=*/false});
@@ -276,7 +277,15 @@ public:
                         }
                     }
 
-                    resolutions[node] = resolved;  
+                    // fold the "is it in known_pure_functions" check in right here
+                    bool is_pure = false;
+                    if (resolved != nullptr) {
+                        is_pure = std::find(known_pure_functions.begin(),
+                                            known_pure_functions.end(),
+                                            resolved) != known_pure_functions.end();
+                    }
+
+                    resolutions[node] = is_pure;
                 }
 
                 extend_vector_iter_child_nodes(frame.children, node);
@@ -291,7 +300,7 @@ public:
                     scopes.pop_back();
                 }
                 if (frame.owned) {
-                    Py_DECREF(frame.node); 
+                    Py_DECREF(frame.node);
                 }
                 stack.pop_back();
             }
@@ -300,7 +309,7 @@ public:
         return resolutions;
     }
 
-    static bool pure_expression(PyObject *node){ // rebuild with while Loop instead of recursion
+    static int pure_expression(PyObject *node){ // rebuild with while Loop instead of recursion
         
         std::vector<PyObject*> current_chain = {node};
         std::vector<PyObject*> next_chain = {};
@@ -350,20 +359,22 @@ public:
                     continue;
                 };
                 else if (isinstance(node, ast_types["Call"])) {
-                    /* The code is to be translated into c++, #TODO_LATER
-                elif isinstance(node, ast.Call): # to be changed so that it doesnt depend on the id based, instead actually knows the variable
-                    resolved = self._call_resolutions.get(id(node))
+                    auto it = resolutions.find(node);
+                    bool is_pure = (it != resolutions.end()) && it->second;
 
-                    if resolved is None or resolved not in self.known_pure_functions:
-                        return False
-                    next_chain.extend([c for c in ast.iter_child_nodes(node)])
-                    continue 
-                    */
+                    if (!is_pure) {
+                        return false;
+                    };
+                    extend_vector_iter_child_nodes(next_chain, node);
+                    continue;
                 };
                 else if(isinstance(node, ast_types["Starred"]) && isinstance(node->ctx, ast_types["Load"])) {
                     extend_vector_iter_child_nodes(next_chain, node);
                     continue;
                 };
+                else{
+                    extend_vector_iter_child_nodes(next_chain, node);
+                }
                 return 0;
             
             };
@@ -375,6 +386,6 @@ public:
 
     LineFilter(PyObject* file_path_obj = nullptr, PyObject* code_str_obj = nullptr, std::vector<PyObject*> known_pure_functions)
         : 
-          code_str(get_code_str(file_path_obj, code_str_obj)),
+          source_node(get_code_str(file_path_obj, code_str_obj)),
           known_pure_functions(std::move(known_pure_functions)) {};  
 };  
