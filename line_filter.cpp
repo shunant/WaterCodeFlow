@@ -27,30 +27,54 @@ public:
     PyList SCOPE_NODES = {PyObject_GetAttrString(ast, "FunctionDef"), 
                           PyObject_GetAttrString(ast, "AsyncFunctionDef"),
                           PyObject_GetAttrString(ast, "GeneratorExp")};
+    
     PyList out_changes;
     PyList out_not_changes;
     PyList known_types;
     PyList known_pure_functions;
-    PyObject* Name_node = get_ast_attr("Name");
-    PyObject* Load_node = get_ast_attr("Load");
-    PyObject* Store_node = get_ast_attr("Store");
-    PyObject* Del_node = get_ast_attr("Del");
-    std::span<PyObject*> SAFE_NODES = {
-    get_ast_attr("Expression"), get_ast_attr("Module"),
-    get_ast_attr("Constant"),
-    get_ast_attr("Tuple"), get_ast_attr("List"), get_ast_attr("Set"), get_ast_attr("Dict"),
-    get_ast_attr("BinOp"), get_ast_attr("UnaryOp"), get_ast_attr("BoolOp"), get_ast_attr("Compare"),
-    get_ast_attr("IfExp"),
-    get_ast_attr("Add"), get_ast_attr("Sub"), get_ast_attr("Div"), get_ast_attr("FloorDiv"), get_ast_attr("Mod"), get_ast_attr("Pow"),
-    get_ast_attr("LShift"), get_ast_attr("RShift"), get_ast_attr("BitOr"), get_ast_attr("BitXor"), get_ast_attr("BitAnd"), get_ast_attr("MatMult"),
-    get_ast_attr("UAdd"), get_ast_attr("USub"), get_ast_attr("Not"), get_ast_attr("Invert"),
-    get_ast_attr("And"), get_ast_attr("Or"),
-    get_ast_attr("Eq"), get_ast_attr("NotEq"), get_ast_attr("Lt"), get_ast_attr("LtE"), get_ast_attr("GtE"),
-    get_ast_attr("In"), get_ast_attr("NotIn"),
-    get_ast_attr("Load"),
-    get_ast_attr("Slice"),
-    get_ast_attr("JoinedStr"),get_ast_attr("FormattedValue")
-};
+    static PyObject* iter_child_nodes_func = get_ast_attr("iter_child_nodes");
+    static std::unordered_map<std::string, PyObject*> ast_types;
+
+    struct BuildCallFrame {
+        PyObject* node;
+        bool owned;               // true if we hold a new reference (came from iter_child_nodes)
+        bool entered = false;     // have we done the pre-processing step for this node yet?
+        bool pushed_scope = false;
+        std::vector<PyObject*> children;
+        size_t child_index = 0;
+    };
+
+    void init_ast_types() {
+        for (const char* name : {"Name", "Load", "Store", "Del", "Delete",
+                                "Call", "Assert", "Subscript", "Attribute",
+                                "Starred", "Module", "Pass", "Import", "ImportFrom",
+                                "FunctionDef", "AsyncFunctionDef", "Assign"}) {
+            ast_types[name] = get_ast_attr(name);
+        }
+    };
+
+    #define SAFE_NODE_LIST \
+        X(Expression) X(Module) X(Constant) \
+        X(Tuple) X(List) X(Set) X(Dict) \
+        X(BinOp) X(UnaryOp) X(BoolOp) X(Compare) X(IfExp) \
+        X(Add) X(Sub) X(Div) X(FloorDiv) X(Mod) X(Pow) \
+        X(LShift) X(RShift) X(BitOr) X(BitXor) X(BitAnd) X(MatMult) \
+        X(UAdd) X(USub) X(Not) X(Invert) \
+        X(And) X(Or) \
+        X(Eq) X(NotEq) X(Lt) X(LtE) X(GtE) \
+        X(In) X(NotIn) \
+        X(Load) X(Slice) \
+        X(JoinedStr) X(FormattedValue)
+
+    static std::vector<PyObject*> init_safe_nodes() {
+        std::vector<PyObject*> v;
+        #define X(name) v.push_back(get_ast_attr(#name));
+        SAFE_NODE_LIST
+        #undef X
+        return v;
+    }
+
+    static std::vector<PyObject*> SAFE_NODES = init_safe_nodes();
     static int hasattr(PyObject* obj, std::string attribute){
         int result = PyObject_HasAttr(obj, attribute);
         if (result<0){
@@ -66,12 +90,17 @@ public:
         }
         return result;
     };
+
     static int isinstance(PyObject* obj, std::initializer_list<PyObject*> classes){
         
-        for (PyObject* cls : classes){
+        PyTypeObject* obj_type = Py_TYPE(obj);
 
+        for (PyObject* cls : classes){
+            if (cls == reinterpret_cast<PyObject*>(obj_type)){
+                return 1; // 1 means true
+            }
         }
-        return result; 
+        return 0; // 0 means false
     };
 
     static std::string pyobj_to_string(PyObject* obj) {
@@ -89,6 +118,14 @@ public:
     static PyObject* get_ast_attr(std::string attribute){
         return PyObject_GetAttrString(ast, attribute);
     };
+
+    void extend_vector(std::vector<PyObject*>& vector, PyObject* py_list){
+        Py_ssize_t len = PyList_Size(py_list);
+        for(Py_ssize_t i = 0; i<len; i++){
+            vector.push_back(PyList_GET_ITEM(py_list, i));
+        };
+    };
+
     static PyObject* get_code_str(PyObject* path_obj = nullptr, PyObject* code_obj = nullptr) { // this func takes the path and code obj and provides code_str
         if (code_obj == nullptr || code_obj == Py_None) { // check if code object is present
             if (path_obj == nullptr || path_obj == Py_None) { // checks if path obj is also None
@@ -121,23 +158,223 @@ public:
         return tree;
     };
 
-    
-    static bool pure_expression(PyObject *node){ // rebuild with while Loop instead of recursion
-        PyTypeObject* node_types = Py_TYPE(node);
-        if (isinstance(node, Name_node)){ // replace isinstance based approach with pointer comparision based one
-            return isinstance(node->ctx, Load_node);
-        };
-        else if(hasattr(node, "ctx") && isinstance(node->ctx, {Store_node, Del_node})){
-            return 0;
+    void extend_vector_iter_child_nodes(std::vector<PyObject*>& vector, PyObject* node){
+        PyObject* iterator = PyObject_CallFunctionObjArgs(iter_child_nodes_func, node, NULL);
+        if (iterator == nullptr) {
+            PyErr_Print();  // or handle the error however your codebase does
+            return;
         }
-        else if isinstance(){}
+        PyObject* item;
+        while((item = PyIter_Next(iterator)) !=nullptr){
+            vector.push_back(item);
+        };
+        Py_DECREF(iterator);
+        if (PyErr_Occurred()) {
+            PyErr_Print();  // PyIter_Next returned NULL because of an error, not just "done"
+        };
+    };
 
-        //else if()
+    struct BuildCallFrame {
+        PyObject* node;
+        bool owned;               // true if we hold a new reference (came from iter_child_nodes)
+        bool entered = false;     // have we done the pre-processing step for this node yet?
+        bool pushed_scope = false;
+        std::vector<PyObject*> children;
+        size_t child_index = 0;
+    };
+
+    std::unordered_map<PyObject*, PyObject*> build_call_resolutions(PyObject* root) {
+        std::vector<std::unordered_map<std::string, PyObject*>> scopes;
+        scopes.emplace_back();  // scopes = [{}]
+
+        std::unordered_map<PyObject*, PyObject*> resolutions;  
+
+        std::vector<BuildCallFrame> stack;
+        stack.push_back(BuildCallFrame{root, /*owned=*/false});
+
+        while (!stack.empty()) {
+            BuildCallFrame& frame = stack.back();
+            PyObject* node = frame.node;
+
+            if (!frame.entered) {
+                frame.entered = true;
+
+                if (isinstance(node, {ast_types["FunctionDef"], ast_types["AsyncFunctionDef"]})) {
+                    PyObject* name_obj = PyObject_GetAttrString(node, "name");
+                    std::string func_name = pyobj_to_string(name_obj);
+                    Py_XDECREF(name_obj);
+
+                    scopes.back()[func_name] = node;
+                    scopes.emplace_back();
+                    frame.pushed_scope = true;
+                }
+
+                if (isinstance(node, ast_types["Assign"])) {
+                    PyObject* value = PyObject_GetAttrString(node, "value");
+
+                    if (value != nullptr && isinstance(value, ast_types["Name"])) {
+                        PyObject* id_obj = PyObject_GetAttrString(value, "id");
+                        std::string source_name = pyobj_to_string(id_obj);
+                        Py_XDECREF(id_obj);
+
+                        PyObject* resolved_source = nullptr;
+                        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+                            auto found = it->find(source_name);
+                            if (found != it->end()) {
+                                resolved_source = found->second;
+                                break;
+                            }
+                        }
+
+                        if (resolved_source != nullptr) {
+                            PyObject* targets = PyObject_GetAttrString(node, "targets");
+                            std::vector<PyObject*> target_vec;
+                            extend_vector(target_vec, targets);
+                            Py_XDECREF(targets);
+
+                            for (PyObject* target : target_vec) {
+                                if (isinstance(target, ast_types["Name"])) {
+                                    PyObject* target_id_obj = PyObject_GetAttrString(target, "id");
+                                    std::string target_id = pyobj_to_string(target_id_obj);
+                                    Py_XDECREF(target_id_obj);
+                                    scopes.back()[target_id] = resolved_source;
+                                }
+                            }
+                        }
+                    }
+                    Py_XDECREF(value);
+                }
+
+                if (isinstance(node, ast_types["Call"])) {
+                    PyObject* callee = PyObject_GetAttrString(node, "func");
+                    std::string name;
+                    bool have_name = false;
+
+                    if (callee != nullptr) {
+                        if (isinstance(callee, ast_types["Name"])) {
+                            PyObject* id_obj = PyObject_GetAttrString(callee, "id");
+                            name = pyobj_to_string(id_obj);
+                            Py_XDECREF(id_obj);
+                            have_name = true;
+                        } else if (isinstance(callee, ast_types["Attribute"])) {
+                            PyObject* attr_obj = PyObject_GetAttrString(callee, "attr");
+                            name = pyobj_to_string(attr_obj);
+                            Py_XDECREF(attr_obj);
+                            have_name = true;
+                        }
+                    }
+                    Py_XDECREF(callee);
+
+                    PyObject* resolved = nullptr;
+                    if (have_name) {
+                        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+                            auto found = it->find(name);
+                            if (found != it->end()) {
+                                resolved = found->second;
+                                break;
+                            }
+                        }
+                    }
+
+                    resolutions[node] = resolved;  
+                }
+
+                extend_vector_iter_child_nodes(frame.children, node);
+            }
+
+            if (frame.child_index < frame.children.size()) {
+                PyObject* child = frame.children[frame.child_index];
+                frame.child_index++;
+                stack.push_back(BuildCallFrame{child, /*owned=*/true});
+            } else {
+                if (frame.pushed_scope) {
+                    scopes.pop_back();
+                }
+                if (frame.owned) {
+                    Py_DECREF(frame.node); 
+                }
+                stack.pop_back();
+            }
+        }
+
+        return resolutions;
+    }
+
+    static bool pure_expression(PyObject *node){ // rebuild with while Loop instead of recursion
+        
+        std::vector<PyObject*> current_chain = {node};
+        std::vector<PyObject*> next_chain = {};
+
+        while (current_chain){
+            for (PyObject* node : current_chain){
+                
+                if (isinstance(node, Name_node)){ // replace isinstance based approach with pointer comparision based one
+                    if (isinstance(node->ctx, ast_types['Load'])){
+                        continue;
+                    };
+                    else{
+                        return 0;
+                    }
+                };
+
+                else if(hasattr(node, "ctx") && isinstance(node->ctx, {ast_types['Store'], ast_types['Del']})){
+                    return 0;
+                };
+
+                else if isinstance(node, ast_types['Delete']){
+                    return 0;
+                };
+
+                else if (isinstance(node, {ast_types["Pass"], ast_types["Import"], ast_types["ImportFrom"]})){
+                    continue;
+                };
+
+                else if(isinstance(node, ast_types["Module"])){
+                    extend_vector(next_chain, PyObject_GetAttrString(node, "body"));
+                    continue;                    
+                };
+
+                else if(isinstance(node, SAFE_NODES)){
+                    extend_vector_iter_child_nodes(next_chain, node);
+                    continue;
+                };
+                else if(isinstance(node, ast_types['Assert'])){
+                    extend_vector(next_chain, {PyObject_GetAttrString(node, "test"), PyObject_GetAttrString(node, "msg")});
+                    continue;
+                };
+                else if(isinstance(node, {ast_types['Subscript'], ast_types['Attribute']})) {
+                    if (!(isinstance(node->ctx, ast_types["Load"]))) {
+                        return 0;
+                    };
+                    extend_vector_iter_child_nodes(next_chain, node);
+                    continue;
+                };
+                else if (isinstance(node, ast_types["Call"])) {
+                    /* The code is to be translated into c++, #TODO_LATER
+                elif isinstance(node, ast.Call): # to be changed so that it doesnt depend on the id based, instead actually knows the variable
+                    resolved = self._call_resolutions.get(id(node))
+
+                    if resolved is None or resolved not in self.known_pure_functions:
+                        return False
+                    next_chain.extend([c for c in ast.iter_child_nodes(node)])
+                    continue 
+                    */
+                };
+                else if(isinstance(node, ast_types["Starred"]) && isinstance(node->ctx, ast_types["Load"])) {
+                    extend_vector_iter_child_nodes(next_chain, node);
+                    continue;
+                };
+                return 0;
+            
+            };
+            current_chain = next_chain;
+            next_chain.erase();
+        }; 
+        return 1;
     }
 
     LineFilter(PyObject* file_path_obj = nullptr, PyObject* code_str_obj = nullptr, std::vector<PyObject*> known_pure_functions)
         : 
           code_str(get_code_str(file_path_obj, code_str_obj)),
           known_pure_functions(std::move(known_pure_functions)) {};  
-    
 };  
