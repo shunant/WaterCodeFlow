@@ -1,8 +1,10 @@
 # sole pourpose of this file is to clean-up and optimize the code i had written in non_instruction_lines.py and instruction_lines.py
 # completed the non changing lines funcs soo the only thing remaining is testing
 # next is to complete the instructions lines in this
+
 import ast 
 from collections import ChainMap
+
 class LineFilter():
     def __init__(self, path = "main.py", code_str = None, known_pure_functions = list()):
 
@@ -87,49 +89,65 @@ class LineFilter():
         return self.known_pure_functions    
     
     def pure_expression(self, node):
-        if isinstance(node, ast.Name) :
-            return isinstance(node.ctx, ast.Load)
-        
-        elif hasattr(node, 'ctx') and isinstance(node.ctx, (ast.Store, ast.Del)):
-            return False
-        
-        elif isinstance(node, ast.Delete):
-            return False
-        
-        elif isinstance(node, (ast.Pass, ast.Import, ast.ImportFrom)): # these are actually safe
-            return True
-        
-        elif isinstance(node, (ast.Module)):
-            return all(self.pure_expression(c) for c in node.body)
-        elif isinstance(node, self.SAFE_NODES):
-            return all(self.pure_expression(c) for c in ast.iter_child_nodes(node)) # a small recursion on these
+        next_chain = []
+        current_chain = [node]
 
-        elif isinstance(node, ast.Assert):
-            test_ok = self.pure_expression(node.test)
-            msg_ok = node.msg is None or self.pure_expression(node.msg)
-            if test_ok and msg_ok:
-                return True
-        
-        elif isinstance(node, (ast.Subscript, ast.Attribute)):
-            if not isinstance(node.ctx, ast.Load):
-                return False
-            return all(self.pure_expression(c) for c in ast.iter_child_nodes(node)) # check if anything nested has the the capability to change a var
+        while current_chain:
+            for node in current_chain:
+                if isinstance(node, ast.Name):
+                    if isinstance(node.ctx, ast.Load):
 
-        elif isinstance(node, ast.Call): # to be changed so that it doesnt depend on the id based, instead actually knows the variable
-            resolved = self._call_resolutions.get(id(node))
-    
-            if resolved is None or resolved not in self.known_pure_functions:
-                return False
-            
-            return all(self.pure_expression(c) for c in ast.iter_child_nodes(node))
-    
-        elif isinstance(node, ast.Starred) and isinstance(node.ctx, ast.Load):
-            return all(self.pure_expression(c) for c in ast.iter_child_nodes(node))
+                        continue 
 
-        else:
-            return all(self.pure_expression(c) for c in ast.iter_child_nodes(node))
-        
-        return False
+                    else:
+                        return False # 1 false means all(list) would be false anyways
+                elif hasattr(node, 'ctx') and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    return False 
+                
+                elif isinstance(node, ast.Delete):
+                    return False
+                elif isinstance(node, (ast.Pass, ast.Import, ast.ImportFrom)):
+                    continue 
+                
+                elif isinstance(node, ast.Module):
+                    next_chain.extend([c for c in node.body])
+                    continue 
+
+                elif isinstance(node, self.SAFE_NODES):
+                    next_chain.extend([c for c in ast.iter_child_nodes(node)])
+                    continue 
+
+                elif isinstance(node, ast.Assert):
+                    next_chain.extend([node.test,node.msg]) # just append the 2 nodes... if either one is false its false anyways 
+                    continue 
+                
+                elif isinstance(node, (ast.Subscript, ast.Attribute)):
+                    
+                    if not isinstance(node.ctx, ast.Load):
+                        return False
+                    
+                    next_chain.extend(c for c in ast.iter_child_nodes(node))
+                    continue 
+                elif isinstance(node, ast.Call): # to be changed so that it doesnt depend on the id based, instead actually knows the variable
+                    resolved = self._call_resolutions.get(id(node))
+
+                    if resolved is None or resolved not in self.known_pure_functions:
+                        return False
+                    next_chain.extend([c for c in ast.iter_child_nodes(node)])
+                    continue 
+
+                elif isinstance(node, ast.Starred) and isinstance(node.ctx, ast.Load):
+                    next_chain.extend([c for c in ast.iter_child_nodes(node)])
+                    continue 
+                else:
+                    next_chain.extend([c for c in ast.iter_child_nodes(node)])
+                    continue 
+                #.... code to be continued from here
+                return False # if uncaught don't take the risk 
+            current_chain=next_chain
+            next_chain = []
+        return True
+
 
     def _find_funcs(self, node ):
         
