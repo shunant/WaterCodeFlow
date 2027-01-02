@@ -111,33 +111,37 @@ public:
     };
 
     static int isinstance(PyObject* obj, PyObject* cls){
-        int result = (reinterpret_cast<PyObject*>(Py_TYPE(obj)) == cls); // get check the type
-
+        int result = PyObject_IsInstance(obj, cls);
+        if (result < 0) {
+            PyErr_Print();
+            return 0;
+        }
         return result;
     };
 
     static int isinstance(PyObject* obj, const std::vector<PyObject*>& classes){
-        PyTypeObject* obj_type = Py_TYPE(obj);
         for (PyObject* cls : classes){
-            if (cls == reinterpret_cast<PyObject*>(obj_type)){
-                return 1;
+            int result = PyObject_IsInstance(obj, cls);
+            if (result < 0) {
+                PyErr_Print();
+                return 0;
             }
+            if (result) return 1;
         }
         return 0;
     }
 
     static int isinstance(PyObject* obj, std::initializer_list<PyObject*> classes){
-        
-        PyTypeObject* obj_type = Py_TYPE(obj);
-
         for (PyObject* cls : classes){
-            if (cls == reinterpret_cast<PyObject*>(obj_type)){
-                return 1; // 1 means true
+            int result = PyObject_IsInstance(obj, cls);
+            if (result < 0) {
+                PyErr_Print();
+                return 0;
             }
+            if (result) return 1;
         }
-        return 0; // 0 means false
+        return 0;
     };
-
     static std::string pyobj_to_string(PyObject* &obj) {
         if (obj == nullptr || obj == Py_None) {
             return "";
